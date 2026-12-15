@@ -619,6 +619,9 @@
           beforeRole: prevMode, afterRole: store.hostConfig.authMode, authMethod: 'Host Console', note: '更新企业微信接入配置'
         });
         saveLocalStore();
+        if (window.HaersCloudDB && window.HaersCloudDB.isConfigured()) {
+          window.HaersCloudDB.saveAppState('members', store.members).catch(function () {});
+        }
         return { ok: true };
       }
       if (pathOnly === 'admin/host/members/save' && payload) {
@@ -655,6 +658,9 @@
           });
         }
         saveLocalStore();
+        if (window.HaersCloudDB && window.HaersCloudDB.isConfigured()) {
+          window.HaersCloudDB.saveAppState('members', store.members).catch(function () {});
+        }
         return { ok: true };
       }
       if (pathOnly === 'admin/host/members/delete' && payload) {
@@ -669,6 +675,9 @@
           targetId: del.userId, targetName: del.name, beforeRole: del.role, afterRole: '已移除', authMethod: 'Host Console', note: '从授权成员名单中移除'
         });
         saveLocalStore();
+        if (window.HaersCloudDB && window.HaersCloudDB.isConfigured()) {
+          window.HaersCloudDB.saveAppState('members', store.members).catch(function () {});
+        }
         return { ok: true };
       }
     }

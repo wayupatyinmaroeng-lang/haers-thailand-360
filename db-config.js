@@ -1,8 +1,8 @@
 (function () {
   var CLOUD_CFG_KEY = 'haers_cloud_db_config_v1';
   var DEFAULTS = {
-    supabaseUrl: '',
-    supabaseAnonKey: ''
+    supabaseUrl: 'https://tawtnpqtaspimhgtlfhi.supabase.co',
+    supabaseAnonKey: 'sb_publishable_oSooZM_LiNp_1OES9iHP2w__cU_ip-r'
   };
 
   function getConfig() {

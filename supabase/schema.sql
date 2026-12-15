@@ -46,7 +46,18 @@ CREATE TABLE IF NOT EXISTS public.haers_role_audit (
   note TEXT DEFAULT ''
 );
 
--- Enable Row Level Security & policies for browser client (anon key)
+CREATE INDEX IF NOT EXISTS idx_haers_submissions_eval ON public.haers_submissions (cycle_id, evaluator_id);
+CREATE INDEX IF NOT EXISTS idx_haers_submissions_target ON public.haers_submissions (cycle_id, target_id);
+CREATE INDEX IF NOT EXISTS idx_haers_role_audit_at ON public.haers_role_audit (at DESC);
+
+-- Grant Data API privileges to anon and authenticated roles
+GRANT USAGE ON SCHEMA public TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.haers_app_state TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.haers_submissions TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.haers_penalties TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.haers_role_audit TO anon, authenticated;
+
+-- Enable Row Level Security & policies for publishable/anon Data API access
 ALTER TABLE public.haers_app_state ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.haers_submissions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.haers_penalties ENABLE ROW LEVEL SECURITY;
@@ -54,16 +65,16 @@ ALTER TABLE public.haers_role_audit ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS "haers_app_state_all" ON public.haers_app_state;
 CREATE POLICY "haers_app_state_all" ON public.haers_app_state
-  FOR ALL USING (true) WITH CHECK (true);
+  FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
 
 DROP POLICY IF EXISTS "haers_submissions_all" ON public.haers_submissions;
 CREATE POLICY "haers_submissions_all" ON public.haers_submissions
-  FOR ALL USING (true) WITH CHECK (true);
+  FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
 
 DROP POLICY IF EXISTS "haers_penalties_all" ON public.haers_penalties;
 CREATE POLICY "haers_penalties_all" ON public.haers_penalties
-  FOR ALL USING (true) WITH CHECK (true);
+  FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
 
 DROP POLICY IF EXISTS "haers_role_audit_all" ON public.haers_role_audit;
 CREATE POLICY "haers_role_audit_all" ON public.haers_role_audit
-  FOR ALL USING (true) WITH CHECK (true);
+  FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
