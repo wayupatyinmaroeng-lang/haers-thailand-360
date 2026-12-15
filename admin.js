@@ -899,6 +899,26 @@
     render();
     try {
       var res = await requestApi('auth/wecom/qr');
+      if (useLocalApi && !res.qrSvg) {
+        var scanUrl = staticBaseUrl() + 'scan.html?ticket=' + encodeURIComponent(res.ticket);
+        res.scanUrl = scanUrl;
+        if (window.QRCode && typeof window.QRCode.toString === 'function') {
+          res.qrSvg = await window.QRCode.toString(scanUrl, {
+            type: 'svg',
+            errorCorrectionLevel: 'Q',
+            margin: 2,
+            width: 220,
+            color: { dark: '#17345c', light: '#ffffff' }
+          });
+        }
+        if (window.HaersCloudDB && window.HaersCloudDB.isConfigured()) {
+          window.HaersCloudDB.saveAppState('qr_ticket_' + res.ticket, {
+            status: 'waiting',
+            expiresAt: res.expiresAt,
+            userId: null
+          }).catch(function () {});
+        }
+      }
       state.qrData = res;
       state.qrState = 'waiting';
       state.qrLoading = false;
@@ -923,6 +943,45 @@
               } else {
                 await loadDashboard();
               }
+            }
+          } catch (e) {}
+        }, 1500);
+      } else if (window.HaersCloudDB && window.HaersCloudDB.isConfigured()) {
+        qrPollInterval = setInterval(async function () {
+          if (!state.qrData || state.data) return;
+          try {
+            var st = await window.HaersCloudDB.loadAppState('qr_ticket_' + state.qrData.ticket);
+            if (!st) return;
+            if (st.expiresAt && Date.now() > st.expiresAt) {
+              state.qrState = 'expired';
+              stopQrTimers();
+              render();
+              return;
+            }
+            if (st.status === 'scanned' && state.qrState !== 'scanned') {
+              state.qrState = 'scanned';
+              render();
+            } else if (st.status === 'confirmed' && st.userId) {
+              stopQrTimers();
+              await ensureStaticSeedLoaded();
+              var store = loadLocalStore();
+              var member = resolveLocalLogin(store, st.userId);
+              if (!member || !member.active) return;
+              if (member.role === 'employee') {
+                window.location.href = './index.html#access=' + (member.employeeToken || '');
+                return;
+              }
+              sessionStorage.setItem(SESSION_KEY, member.userId);
+              var auditRow = {
+                id: 'ra-' + Date.now(), at: new Date().toISOString(), action: 'wecom_login',
+                operatorId: member.userId, operatorName: member.name, targetId: member.userId, targetName: member.name,
+                beforeRole: member.role, afterRole: member.role, authMethod: 'WeCom Mobile Scan', note: '手机扫码确认登录'
+              };
+              store.roleAudit.unshift(auditRow);
+              saveLocalStore();
+              window.HaersCloudDB.insertRoleAudit(auditRow).catch(function () {});
+              showToast('手机扫码认证成功，正在进入系统');
+              await loadDashboard();
             }
           } catch (e) {}
         }, 1500);
@@ -1543,10 +1602,10 @@
             '<div class="wecom-left-body">' +
               '<div class="eyebrow">HAERS THAILAND · ENTERPRISE 360°</div>' +
               '<h1>' + L('360° 绩效评估管理中心', 'ศูนย์บริหารจัดการประเมิน 360°') + '</h1>' +
-              '<p>' + L('采用企业微信 (WeCom) 扫码安全认证与分权访问控制，支持管理后台与普通员工评估入口统一身份识别。', 'เข้าสู่ระบบด้วย WeCom QR Code พร้อมระบบกำหนดสิทธิ์ (Host / HR Admin / Viewer / พนักงาน) และบันทึกประวัติทุกขั้นตอน') + '</p>' +
+              '<p>' + L('采用企业微信 (WeCom) 扫码安全认证与分权访问控制，支持管理后台与普通员工评估入口统一身份识别。', 'เข้าสู่ระบบด้วย WeCom QR Code พร้อมระบบกำหนดสิทธิ์ (HRBP / HR Admin / Viewer / พนักงาน) และบันทึกประวัติทุกขั้นตอน') + '</p>' +
               '<div class="wecom-feature-list">' +
                 '<div class="wecom-feature-item"><span class="wecom-feature-dot"></span><span>' + L('标准 WeCom 二维码 · 手机扫码实时确认', 'QR Code มาตรฐานสากล · สแกนยืนยันผ่านมือถือได้จริง') + '</span></div>' +
-                '<div class="wecom-feature-item"><span class="wecom-feature-dot"></span><span>' + L('Host 宿主控制台 · 动态分配角色权限', 'หน้าจัดการ Host กำหนดสิทธิ์ Role ได้ทันที') + '</span></div>' +
+                '<div class="wecom-feature-item"><span class="wecom-feature-dot"></span><span>' + L('HRBP 权限控制台 · 动态分配角色权限', 'หน้าจัดการ HRBP กำหนดสิทธิ์ Role ได้ทันที') + '</span></div>' +
                 '<div class="wecom-feature-item"><span class="wecom-feature-dot"></span><span>' + L('普通员工可通过个人专属链接或扫码直达评价', 'พนักงานทั่วไปเข้าประเมินได้ทั้งลิงก์ส่วนตัวและสแกน QR') + '</span></div>' +
               '</div>' +
             '</div>' +

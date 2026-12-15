@@ -25,14 +25,14 @@
       <form class="scan-form" id="scan-form">
         <label>
           企业微信 UserID / รหัสพนักงาน
-          <input id="scan-userid" required placeholder="例如：wecom_host_01 或 TH-HR-01">
+          <input id="scan-userid" required placeholder="例如：wecom_host_01 或 2513162">
         </label>
-        <div class="scan-quick" id="scan-quick"></div>
         <button type="submit" class="primary wide" id="scan-submit">确认登录桌面端 / ยืนยันเข้าสู่ระบบ</button>
       </form>
     </section>
   </main>
   <script src="./guard.js"></script>
+  <script src="./db-config.js"></script>
   <script>
     (function () {
       var params = new URLSearchParams(window.location.search);
@@ -40,7 +40,13 @@
       var statusEl = document.getElementById('scan-status');
       var form = document.getElementById('scan-form');
       var input = document.getElementById('scan-userid');
-      var quick = document.getElementById('scan-quick');
+      var useCloudRelay = window.location.protocol === 'file:' || /\.github\.io$/i.test(window.location.hostname || '');
+      var cloudTicketRecord = null;
+      var cachedMembers = [
+        { userId: 'wecom_host_01', name: 'HRBP', active: true },
+        { userId: 'wecom_hr_01', name: 'HR 管理员', active: true },
+        { userId: 'wecom_hr_02', name: '只读观察员', active: true }
+      ];
 
       if (!ticket) {
         statusEl.className = 'error';
@@ -49,54 +55,104 @@
         return;
       }
 
-      fetch('/api/auth/wecom/mark-scanned', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ticket: ticket })
-      })
-      .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
-      .then(function (res) {
-        if (!res.ok) throw new Error(res.d.error || '二维码已过期');
-        statusEl.textContent = '已扫码 · 请确认您的企业微信身份并点击下方登录';
-        if (Array.isArray(res.d.accounts)) {
-          quick.innerHTML = res.d.accounts.map(function (a) {
-            return '<button type="button" class="quiet" data-uid="' + a.userId + '">' + a.name + '</button>';
-          }).join('');
-          quick.querySelectorAll('[data-uid]').forEach(function (b) {
-            b.addEventListener('click', function () { input.value = b.getAttribute('data-uid'); });
-          });
+      async function initCloudScan() {
+        if (!window.HaersCloudDB || !window.HaersCloudDB.isConfigured()) {
+          throw new Error('未配置云端会话同步服务，请在电脑端使用 UserID 登录。');
         }
-      })
-      .catch(function (err) {
-        statusEl.className = 'error';
-        statusEl.textContent = err.message;
-        form.style.display = 'none';
-      });
+        var rec = await window.HaersCloudDB.loadAppState('qr_ticket_' + ticket);
+        if (!rec || (rec.expiresAt && Date.now() > rec.expiresAt)) {
+          throw new Error('二维码已过期，请刷新电脑端二维码');
+        }
+        cloudTicketRecord = Object.assign({}, rec, { status: 'scanned' });
+        await window.HaersCloudDB.saveAppState('qr_ticket_' + ticket, cloudTicketRecord);
+        try {
+          var m = await window.HaersCloudDB.loadAppState('members');
+          if (Array.isArray(m) && m.length) cachedMembers = m;
+        } catch (e) {}
+        statusEl.textContent = '已扫码 · 请输入您的企业微信 UserID 或员工工号并点击确认登录';
+      }
 
-      form.addEventListener('submit', function (e) {
+      async function initScan() {
+        try {
+          if (!useCloudRelay) {
+            try {
+              var r = await fetch('/api/auth/wecom/mark-scanned', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ ticket: ticket })
+              });
+              var ct = r.headers.get('content-type') || '';
+              if (ct.indexOf('application/json') !== -1) {
+                var d = await r.json();
+                if (!r.ok) throw new Error(d.error || '二维码已过期');
+                statusEl.textContent = '已扫码 · 请输入您的企业微信 UserID 或员工工号并点击确认登录';
+                return;
+              }
+              useCloudRelay = true;
+            } catch (apiErr) {
+              if (!useCloudRelay && apiErr && apiErr.name !== 'TypeError') throw apiErr;
+              useCloudRelay = true;
+            }
+          }
+          await initCloudScan();
+        } catch (err) {
+          statusEl.className = 'error';
+          statusEl.textContent = err.message || '二维码无效或已过期';
+          form.style.display = 'none';
+        }
+      }
+
+      form.addEventListener('submit', async function (e) {
         e.preventDefault();
         var btn = document.getElementById('scan-submit');
+        var uid = input.value.trim();
+        if (!uid) return;
         btn.disabled = true;
         btn.textContent = '正在确认…';
-        fetch('/api/auth/wecom/confirm', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ticket: ticket, userId: input.value.trim() })
-        })
-        .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
-        .then(function (res) {
-          if (!res.ok) throw new Error(res.d.error || '确认失败');
+        try {
+          if (!useCloudRelay) {
+            var r = await fetch('/api/auth/wecom/confirm', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ ticket: ticket, userId: uid })
+            });
+            var d = await r.json();
+            if (!r.ok) throw new Error(d.error || '确认失败');
+          } else {
+            var matchedMember = cachedMembers.find(function (m) {
+              return m.userId.toLowerCase() === uid.toLowerCase();
+            });
+            var resolvedId = '';
+            if (matchedMember) {
+              if (!matchedMember.active) throw new Error('该账号已被停用，请联系 HRBP');
+              resolvedId = matchedMember.userId;
+            } else {
+              var sr = await fetch('./data/seed-360.json', { cache: 'no-store' });
+              var seed = sr.ok ? await sr.json() : null;
+              var ev = seed && (seed.evaluators || []).find(function (x) {
+                return String(x[0]).toLowerCase() === uid.toLowerCase();
+              });
+              if (!ev) throw new Error('该企业微信 UserID / 工号未获得授权，请联系 HRBP');
+              resolvedId = ev[0];
+            }
+            var payload = Object.assign({}, cloudTicketRecord || {}, {
+              status: 'confirmed',
+              userId: resolvedId
+            });
+            await window.HaersCloudDB.saveAppState('qr_ticket_' + ticket, payload);
+          }
           statusEl.className = 'success';
-          statusEl.textContent = '登录已确认！电脑端正在跳转，您可关闭此页面。';
+          statusEl.textContent = '登录已确认！电脑端正在自动跳转，您可关闭此页面。';
           form.style.display = 'none';
-        })
-        .catch(function (err) {
+        } catch (err) {
           statusEl.className = 'error';
-          statusEl.textContent = err.message;
+          statusEl.textContent = err.message || '确认失败';
           btn.disabled = false;
           btn.textContent = '确认登录桌面端 / ยืนยันเข้าสู่ระบบ';
-        });
+        }
       });
+
+      initScan();
     })();
   </script>
 </body>
