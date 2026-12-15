@@ -387,10 +387,19 @@
         '<div class="eyebrow">HAERS THAILAND</div>' +
         '<h1>360° 员工评估</h1>' +
         '<h2>การประเมินพนักงาน 360 องศา</h2>' +
-        '<p>请打开HR单独发送给你的专属链接，即可查看评价任务。</p>' +
-        '<p class="muted">กรุณาเปิดลิงก์ส่วนตัวที่ได้รับจาก HR เพื่อดูรายการประเมินของคุณ</p>' +
+        '<p>' + T('请输入您的工号登录，或打开 HR 发送给您的个人专属链接查看评价任务。', 'กรุณากรอกรหัสพนักงานของท่านเพื่อเข้าสู่ระบบ หรือเปิดลิงก์ส่วนตัวที่ได้รับจาก HR') + '</p>' +
+        '<form id="emp-login-form" style="margin:18px auto 8px;max-width:360px;display:grid;gap:12px;text-align:left;">' +
+          '<label style="display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:600;">' +
+            T('员工工号 / รหัสพนักงาน', 'รหัสพนักงาน / Employee ID') +
+            '<input id="emp-login-id" required autocomplete="off" value="' + esc(state.empLoginInput || '') + '" placeholder="' + T('例如：2513162', 'เช่น 2513162') + '" style="border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:#fff;font-weight:500;">' +
+          '</label>' +
+          (state.empLoginError ? '<div class="error" style="margin:0;padding:10px 12px;font-size:13px;">' + esc(state.empLoginError) + '</div>' : '') +
+          '<button type="submit" class="primary wide" id="emp-login-btn"' + (state.loading ? ' disabled' : '') + '>' +
+            (state.loading ? T('正在登录…', 'กำลังตรวจสอบ…') : T('进入我的评价任务 →', 'เข้าสู่รายการประเมิน →')) +
+          '</button>' +
+        '</form>' +
         '<div class="info">同一周期内，对同一被评估人的每个评价角度仅可提交一次<br>ในแต่ละรอบ สามารถประเมินผู้รับการประเมินแต่ละคนได้หนึ่งครั้งต่อบทบาท</div>' +
-        '<a class="textlink" href="./admin.html">HR 管理后台 →</a>' +
+        '<a class="textlink" href="./admin.html">' + T('HR / HRBP 管理后台 →', 'เข้าสู่ระบบจัดการ HR / HRBP →') + '</a>' +
         '</section>';
     }
 
@@ -416,6 +425,7 @@
         '<strong>' + doneCount + '<span> / ' + data.tasks.length + '</span></strong>' +
         '<div>' + T('已完成', 'เสร็จแล้ว') + '</div>' +
         '<div class="bar"><i style="width: ' + pct + '%;"></i></div>' +
+        '<button type="button" class="quiet" id="emp-switch-btn" style="margin-top:10px;width:100%;font-size:12px;padding:6px 10px;">' + T('切换工号 / 退出', 'เปลี่ยนรหัสพนักงาน') + '</button>' +
         '</div>' +
         '</section>';
 
@@ -530,6 +540,94 @@
       });
     });
 
+    var empLoginForm = document.getElementById('emp-login-form');
+    if (empLoginForm) {
+      empLoginForm.addEventListener('submit', async function (e) {
+        e.preventDefault();
+        var inputEl = document.getElementById('emp-login-id');
+        var empId = inputEl ? inputEl.value.trim() : '';
+        if (!empId) return;
+        state.empLoginInput = empId;
+        state.empLoginError = '';
+        state.loading = true;
+        render();
+        try {
+          var tok = '';
+          if (!isStaticHost) {
+            try {
+              var res = await fetch('/api/auth/wecom/userid-login', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ userId: empId })
+              });
+              var ct = res.headers.get('content-type') || '';
+              if (ct.indexOf('application/json') !== -1) {
+                var dataRes = await res.json();
+                if (!res.ok) throw new Error(dataRes.error || T('工号无效', 'รหัสพนักงานไม่ถูกต้อง'));
+                if (dataRes.redirectTo && dataRes.redirectTo.indexOf('#access=') !== -1) {
+                  tok = dataRes.redirectTo.split('#access=')[1];
+                } else if (dataRes.redirectTo === '/admin') {
+                  window.location.href = './admin.html';
+                  return;
+                }
+              } else {
+                isStaticHost = true;
+              }
+            } catch (apiErr) {
+              if (!isStaticHost && apiErr && apiErr.name !== 'TypeError') throw apiErr;
+              isStaticHost = true;
+            }
+          }
+
+          if (!tok) {
+            var sr = await fetch('./data/seed-360.json', { cache: 'no-store' });
+            if (!sr.ok) throw new Error('无法加载评估人名单 / ไม่สามารถโหลดข้อมูลพนักงานได้');
+            var seed = await sr.json();
+            var matchEv = (seed.evaluators || []).find(function (ev) {
+              return String(ev[0]).toLowerCase() === empId.toLowerCase();
+            });
+            if (!matchEv) {
+              throw new Error(T('未找到该工号对应的评估任务，请确认工号或联系 HRBP', 'ไม่พบรหัสพนักงานนี้ในรายการประเมิน กรุณาตรวจสอบอีกครั้ง'));
+            }
+            var payloadJson = JSON.stringify({ e: matchEv[0], c: 'seed', v: 2 });
+            var b64 = btoa(unescape(encodeURIComponent(payloadJson))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+            tok = b64 + '.static';
+          }
+
+          sessionStorage.setItem('hals360-access', tok);
+          state.token = tok;
+          state.empLoginError = '';
+          if (window.location.protocol !== 'file:') {
+            history.replaceState({ app: 'employee', view: 'list' }, '', window.location.pathname + window.location.search);
+          }
+          await loadTasks(tok);
+        } catch (err) {
+          state.loading = false;
+          state.empLoginError = err.message || String(err);
+          render();
+        }
+      });
+    }
+
+    var empSwitchBtn = document.getElementById('emp-switch-btn');
+    if (empSwitchBtn) {
+      empSwitchBtn.addEventListener('click', function () {
+        sessionStorage.removeItem('hals360-access');
+        sessionStorage.removeItem('hals360-tasks-cache');
+        state.token = '';
+        state.data = null;
+        state.activeTask = null;
+        state.confirmOpen = false;
+        state.submitSuccess = false;
+        state.error = '';
+        state.empLoginError = '';
+        if (window.location.protocol !== 'file:') {
+          history.replaceState({ app: 'employee', view: 'welcome' }, '', window.location.pathname + window.location.search);
+        }
+        render();
+      });
+    }
+
     var retryBtn = document.getElementById('retry-btn');
     if (retryBtn) {
       retryBtn.addEventListener('click', function () {
@@ -628,7 +726,7 @@
       return;
     }
 
-    var tok = hashParams.get('access') || sessionStorage.getItem('hals360-access') || DEFAULT_TOKEN;
+    var tok = hashParams.get('access') || sessionStorage.getItem('hals360-access') || '';
     if (tok) {
       sessionStorage.setItem('hals360-access', tok);
       if (window.location.protocol !== 'file:') {
