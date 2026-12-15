@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>企业微信扫码确认 · HAERS 360°</title>
+  <link rel="stylesheet" href="./styles.css">
+  <style>
+    .scan-wrap { max-width: 440px; margin: 42px auto; padding: 16px; }
+    .scan-card { padding: 30px 24px; text-align: center; }
+    .scan-icon { width: 56px; height: 56px; border-radius: 16px; background: #edfbf3; color: #07c160; border: 1px solid #bfead1; display: inline-flex; align-items: center; justify-content: center; font-weight: 800; font-size: 16px; margin-bottom: 14px; }
+    .scan-form { text-align: left; margin-top: 20px; display: grid; gap: 14px; }
+    .scan-form label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; font-weight: 600; }
+    .scan-quick { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+    .scan-quick button { font-size: 12px; padding: 5px 10px; }
+  </style>
+</head>
+<body>
+  <main class="scan-wrap">
+    <section class="panel scan-card" id="scan-root">
+      <div class="scan-icon">WeCom</div>
+      <h1 style="font-size:22px;margin:0 0 6px;">企业微信登录确认</h1>
+      <p class="muted" style="font-size:13px;">ยืนยันการเข้าสู่ระบบ HAERS Thailand 360°</p>
+      <div class="info" id="scan-status">正在连接桌面端扫码会话…</div>
+      <form class="scan-form" id="scan-form">
+        <label>
+          企业微信 UserID / รหัสพนักงาน
+          <input id="scan-userid" required placeholder="例如：wecom_host_01 或 TH-HR-01">
+        </label>
+        <div class="scan-quick" id="scan-quick"></div>
+        <button type="submit" class="primary wide" id="scan-submit">确认登录桌面端 / ยืนยันเข้าสู่ระบบ</button>
+      </form>
+    </section>
+  </main>
+  <script src="./guard.js"></script>
+  <script>
+    (function () {
+      var params = new URLSearchParams(window.location.search);
+      var ticket = params.get('ticket') || '';
+      var statusEl = document.getElementById('scan-status');
+      var form = document.getElementById('scan-form');
+      var input = document.getElementById('scan-userid');
+      var quick = document.getElementById('scan-quick');
+
+      if (!ticket) {
+        statusEl.className = 'error';
+        statusEl.textContent = '无效的二维码会话，请在电脑端重新扫码。';
+        form.style.display = 'none';
+        return;
+      }
+
+      fetch('/api/auth/wecom/mark-scanned', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ticket: ticket })
+      })
+      .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+      .then(function (res) {
+        if (!res.ok) throw new Error(res.d.error || '二维码已过期');
+        statusEl.textContent = '已扫码 · 请确认您的企业微信身份并点击下方登录';
+        if (Array.isArray(res.d.accounts)) {
+          quick.innerHTML = res.d.accounts.map(function (a) {
+            return '<button type="button" class="quiet" data-uid="' + a.userId + '">' + a.name + '</button>';
+          }).join('');
+          quick.querySelectorAll('[data-uid]').forEach(function (b) {
+            b.addEventListener('click', function () { input.value = b.getAttribute('data-uid'); });
+          });
+        }
+      })
+      .catch(function (err) {
+        statusEl.className = 'error';
+        statusEl.textContent = err.message;
+        form.style.display = 'none';
+      });
+
+      form.addEventListener('submit', function (e) {
+        e.preventDefault();
+        var btn = document.getElementById('scan-submit');
+        btn.disabled = true;
+        btn.textContent = '正在确认…';
+        fetch('/api/auth/wecom/confirm', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ticket: ticket, userId: input.value.trim() })
+        })
+        .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+        .then(function (res) {
+          if (!res.ok) throw new Error(res.d.error || '确认失败');
+          statusEl.className = 'success';
+          statusEl.textContent = '登录已确认！电脑端正在跳转，您可关闭此页面。';
+          form.style.display = 'none';
+        })
+        .catch(function (err) {
+          statusEl.className = 'error';
+          statusEl.textContent = err.message;
+          btn.disabled = false;
+          btn.textContent = '确认登录桌面端 / ยืนยันเข้าสู่ระบบ';
+        });
+      });
+    })();
+  </script>
+</body>
+</html>

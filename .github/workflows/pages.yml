@@ -1,0 +1,41 @@
+name: Deploy HAERS 360 to GitHub Pages
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+      - name: Prepare static site bundle
+        run: |
+          mkdir -p _site/data _site/admin _site/supabase
+          cp index.html admin.html scan.html app.js admin.js guard.js db-config.js data.js exceljs.min.js styles.css haers-logo.png .nojekyll _site/
+          cp admin/index.html _site/admin/index.html
+          cp data/seed-360.json _site/data/seed-360.json
+          cp supabase/schema.sql _site/supabase/schema.sql
+      - name: Upload artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: '_site'
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
