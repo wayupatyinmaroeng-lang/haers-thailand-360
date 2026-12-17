@@ -1294,9 +1294,14 @@ const server = http.createServer(async (req, res) => {
       const targetCycle = store.cycles[body.cycle] || currentCycle;
       const records = [];
       const skipped = [];
+      const targetById = new Map((targetCycle.targets || []).map((t) => [t.id, t]));
       (body.rows || []).forEach((r) => {
-        if (r.warnings === '' || r.warnings == null) skipped.push(r);
-        else records.push({ id: r.id, name: r.name, warnings: Number(r.warnings), note: r.note || '', before: targetCycle.penalties[r.id] || null });
+        const wNum = (r.warnings === '' || r.warnings == null) ? '' : Number(r.warnings);
+        if (wNum === '' || !Number.isFinite(wNum)) skipped.push(r);
+        else {
+          const tg = targetById.get(r.id);
+          records.push({ id: r.id, name: r.name || (tg && tg.name) || '', warnings: wNum, note: r.note || '', before: targetCycle.penalties[r.id] || null });
+        }
       });
       return sendJson(res, 200, { records, skipped, stamp: String(Date.now()) });
     }
@@ -1306,8 +1311,9 @@ const server = http.createServer(async (req, res) => {
       const targetCycle = store.cycles[body.cycle] || currentCycle;
       let count = 0;
       (body.rows || []).forEach((r) => {
-        if (r.warnings !== '' && r.warnings != null) {
-          targetCycle.penalties[r.id] = { warnings: Number(r.warnings), note: String(r.note || ''), updated_at: new Date().toISOString() };
+        const wNum = (r.warnings === '' || r.warnings == null) ? NaN : Number(r.warnings);
+        if (Number.isFinite(wNum)) {
+          targetCycle.penalties[r.id] = { warnings: wNum, note: String(r.note || ''), updated_at: new Date().toISOString() };
           count++;
         }
       });

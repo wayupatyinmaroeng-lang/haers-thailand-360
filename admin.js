@@ -491,13 +491,84 @@
     return window.location.href.replace(/[^/]*([?#].*)?$/, '');
   }
 
+  function rebuildRawQuestions(cycle, fallbackRaw) {
+    var out = {};
+    ROLES.forEach(function (r) { out[r] = []; });
+    (cycle && Array.isArray(cycle.questions) ? cycle.questions : []).slice().sort(function (a, b) {
+      return Number(a.number || 0) - Number(b.number || 0);
+    }).forEach(function (q) {
+      if (!q || !q.role) return;
+      if (!out[q.role]) out[q.role] = [];
+      out[q.role].push({
+        code: q.code || '',
+        dimension: q.dimension,
+        zh: q.zh || '',
+        th: q.th || '',
+        options: getOptions(q)
+      });
+    });
+    var hasAny = ROLES.some(function (r) { return out[r].length > 0; });
+    return hasAny ? out : (fallbackRaw || out);
+  }
+
+  function mergeCycleTasksWithSubs(tasks, subs) {
+    var subById = {};
+    var subByKey = {};
+    (subs || []).forEach(function (r) {
+      subById[r.task_id] = r;
+      subByKey[(r.evaluator_id || '') + '|' + r.target_id + '|' + r.role] = r;
+    });
+    (tasks || []).forEach(function (t) {
+      var hit = subById[t.id] || subByKey[(t.evaluator_id || '') + '|' + t.target + '|' + t.role];
+      if (hit && (!t.submitted_at || (hit.submitted_at && hit.submitted_at >= t.submitted_at))) {
+        t.submitted_at = hit.submitted_at;
+        t.score = hit.score != null ? Number(hit.score) : t.score;
+        t.source = hit.source || t.source;
+        t.recorded_by = hit.recorded_by || t.recorded_by;
+        t.manual_note = hit.manual_note || t.manual_note;
+        t.answers = hit.answers != null ? (typeof hit.answers === 'string' ? hit.answers : JSON.stringify(hit.answers)) : t.answers;
+      }
+    });
+  }
+
+  function mergeCyclePenalties(penaltiesObj, cloudPens) {
+    if (!penaltiesObj) return {};
+    (cloudPens || []).forEach(function (p) {
+      var existing = penaltiesObj[p.target_id];
+      if (!existing || !existing.updated_at || (p.updated_at && p.updated_at >= existing.updated_at)) {
+        penaltiesObj[p.target_id] = {
+          warnings: Number(p.warnings),
+          note: p.note || '',
+          updated_at: p.updated_at
+        };
+      }
+    });
+    return penaltiesObj;
+  }
+
+  async function persistCloudCycles(store) {
+    store.seed360Loaded = true;
+    store.userModified = true;
+    store.cloudUpdatedAt = new Date().toISOString();
+    saveLocalStore();
+    if (window.HaersCloudDB && window.HaersCloudDB.isConfigured()) {
+      try {
+        await window.HaersCloudDB.saveAppState('cycles_v1', {
+          updatedAt: store.cloudUpdatedAt,
+          cycles: store.cycles,
+          rawQuestions: store.rawQuestions
+        });
+      } catch (e) {}
+    }
+  }
+
   async function ensureStaticSeedLoaded() {
     if (staticSeedPromise) return staticSeedPromise;
     staticSeedPromise = (async function () {
       var store = loadLocalStore();
       var firstKey = Object.keys(store.cycles)[0];
       var cyc = store.cycles[firstKey];
-      if (!store.seed360Loaded || (cyc && cyc.targets.length <= 3)) {
+      if (!store.seed360Loaded && !store.userModified && (!cyc || cyc.targets.length <= 3)) {
         try {
           var sr = await fetch('./data/seed-360.json', { cache: 'no-store' });
           if (sr.ok) {
@@ -550,30 +621,81 @@
 
       if (window.HaersCloudDB && window.HaersCloudDB.isConfigured()) {
         try {
-          var cId = Object.keys(store.cycles)[0];
-          var cObj = store.cycles[cId];
-          var subs = await window.HaersCloudDB.loadSubmissions(cId);
-          var subById = {};
-          var subByKey = {};
-          (subs || []).forEach(function (r) {
-            subById[r.task_id] = r;
-            subByKey[(r.evaluator_id || '') + '|' + r.target_id + '|' + r.role] = r;
-          });
-          (cObj.tasks || []).forEach(function (t) {
-            var hit = subById[t.id] || subByKey[(t.evaluator_id || '') + '|' + t.target + '|' + t.role];
-            if (hit) {
-              t.submitted_at = hit.submitted_at;
-              t.score = hit.score != null ? Number(hit.score) : t.score;
-              t.source = hit.source || t.source;
-              t.recorded_by = hit.recorded_by || t.recorded_by;
-              t.manual_note = hit.manual_note || t.manual_note;
-              t.answers = hit.answers != null ? (typeof hit.answers === 'string' ? hit.answers : JSON.stringify(hit.answers)) : t.answers;
+          var cloudCycles = await window.HaersCloudDB.loadAppState('cycles_v1');
+          if (cloudCycles && cloudCycles.cycles && Object.keys(cloudCycles.cycles).length) {
+            if (!store.cloudUpdatedAt || (cloudCycles.updatedAt && cloudCycles.updatedAt > store.cloudUpdatedAt)) {
+              var localSnapshots = {};
+              Object.keys(store.cycles || {}).forEach(function (cid) {
+                var lc = store.cycles[cid];
+                localSnapshots[cid] = {
+                  tasks: (lc.tasks || []).filter(function (t) { return !!t.submitted_at; }),
+                  penalties: lc.penalties || {}
+                };
+              });
+              store.cycles = JSON.parse(JSON.stringify(cloudCycles.cycles));
+              if (cloudCycles.rawQuestions) store.rawQuestions = cloudCycles.rawQuestions;
+              store.cloudUpdatedAt = cloudCycles.updatedAt || new Date().toISOString();
+              store.seed360Loaded = true;
+              store.userModified = true;
+              Object.keys(localSnapshots).forEach(function (cid) {
+                var targetC = store.cycles[cid];
+                if (!targetC) return;
+                var snap = localSnapshots[cid];
+                if (snap.tasks.length) {
+                  var snapById = {};
+                  var snapByKey = {};
+                  snap.tasks.forEach(function (st) {
+                    snapById[st.id] = st;
+                    snapByKey[(st.evaluator_id || '') + '|' + st.target + '|' + st.role] = st;
+                  });
+                  (targetC.tasks || []).forEach(function (t) {
+                    var hit = snapById[t.id] || snapByKey[(t.evaluator_id || '') + '|' + t.target + '|' + t.role];
+                    if (hit && (!t.submitted_at || (hit.submitted_at && hit.submitted_at > t.submitted_at))) {
+                      t.submitted_at = hit.submitted_at;
+                      t.score = hit.score;
+                      t.source = hit.source;
+                      t.recorded_by = hit.recorded_by;
+                      t.manual_note = hit.manual_note;
+                      t.answers = hit.answers;
+                    }
+                  });
+                }
+                targetC.penalties = targetC.penalties || {};
+                Object.keys(snap.penalties).forEach(function (tid) {
+                  var lp = snap.penalties[tid];
+                  var cp = targetC.penalties[tid];
+                  if (!cp || (lp.updated_at && (!cp.updated_at || lp.updated_at > cp.updated_at))) {
+                    targetC.penalties[tid] = lp;
+                  }
+                });
+              });
+            } else {
+              Object.keys(cloudCycles.cycles).forEach(function (cid) {
+                if (!store.cycles[cid]) store.cycles[cid] = JSON.parse(JSON.stringify(cloudCycles.cycles[cid]));
+              });
             }
+          }
+
+          var allSubs = await window.HaersCloudDB.loadSubmissions();
+          var subsByCycle = {};
+          (allSubs || []).forEach(function (r) {
+            if (!subsByCycle[r.cycle_id]) subsByCycle[r.cycle_id] = [];
+            subsByCycle[r.cycle_id].push(r);
           });
-          var pens = await window.HaersCloudDB.loadPenalties(cId);
-          (pens || []).forEach(function (p) {
-            cObj.penalties[p.target_id] = { warnings: Number(p.warnings), note: p.note || '', updated_at: p.updated_at };
+          Object.keys(store.cycles || {}).forEach(function (cid) {
+            mergeCycleTasksWithSubs(store.cycles[cid].tasks, subsByCycle[cid] || []);
           });
+
+          var allPens = await window.HaersCloudDB.loadPenalties();
+          var pensByCycle = {};
+          (allPens || []).forEach(function (p) {
+            if (!pensByCycle[p.cycle_id]) pensByCycle[p.cycle_id] = [];
+            pensByCycle[p.cycle_id].push(p);
+          });
+          Object.keys(store.cycles || {}).forEach(function (cid) {
+            store.cycles[cid].penalties = mergeCyclePenalties(store.cycles[cid].penalties || {}, pensByCycle[cid] || []);
+          });
+
           var cloudMembers = await window.HaersCloudDB.loadAppState('members');
           if (Array.isArray(cloudMembers) && cloudMembers.length) store.members = cloudMembers;
           saveLocalStore();
@@ -754,7 +876,7 @@
     return null;
   }
 
-  function localApi(fullPath, payload) {
+  async function localApi(fullPath, payload) {
     var store = loadLocalStore();
     var pathOnly = fullPath.split('?')[0];
     var qs = new URLSearchParams(fullPath.indexOf('?') !== -1 ? fullPath.slice(fullPath.indexOf('?') + 1) : '');
@@ -903,7 +1025,7 @@
     }
 
     var cycleList = Object.keys(store.cycles).map(function (k) { return store.cycles[k]; });
-    var reqCycle = qs.get('cycle');
+    var reqCycle = qs.get('cycle') || (payload && payload.cycle);
     var currentCycle = (reqCycle && store.cycles[reqCycle]) || cycleList[0];
 
     if (pathOnly === 'admin/data') {
@@ -996,7 +1118,71 @@
         });
       }
       currentCycle.config_revision = (currentCycle.config_revision || 0) + 1;
-      saveLocalStore();
+      var tgMapSync = {};
+      (currentCycle.targets || []).forEach(function (t) { tgMapSync[t.id] = t; });
+      var evMapSync = {};
+      (currentCycle.evaluators || []).forEach(function (e) {
+        if (!e.token) e.token = makeStaticToken(e.id, currentCycle.id);
+        evMapSync[e.id] = e;
+      });
+      var existingTaskByKey = {};
+      (currentCycle.tasks || []).forEach(function (t) {
+        existingTaskByKey[(t.evaluator_id || t.evaluator_name) + '|' + t.target + '|' + t.role] = t;
+      });
+      var activeTaskKeys = {};
+      var nextTasks = [];
+      (currentCycle.assignments || []).forEach(function (a) {
+        var key = a.evaluator + '|' + a.target + '|' + a.role;
+        activeTaskKeys[key] = true;
+        var ev = evMapSync[a.evaluator] || { id: a.evaluator, name: a.evaluator, employee_id: a.evaluator };
+        var tg = tgMapSync[a.target] || { id: a.target, name: a.target, dept: '' };
+        var prev = existingTaskByKey[key];
+        if (prev) {
+          nextTasks.push(Object.assign({}, prev, {
+            evaluator_id: a.evaluator,
+            evaluator_name: ev.name,
+            employee_id: ev.employee_id || a.evaluator,
+            target_name: tg.name,
+            dept: tg.dept,
+            archived: false
+          }));
+        } else {
+          nextTasks.push({
+            id: simpleTaskHash(currentCycle.id + '|' + a.evaluator + '|' + a.target + '|' + a.role),
+            evaluator_id: a.evaluator,
+            evaluator_name: ev.name,
+            employee_id: ev.employee_id || a.evaluator,
+            target: a.target,
+            target_name: tg.name,
+            dept: tg.dept,
+            role: a.role,
+            submitted_at: null,
+            score: null,
+            source: 'employee',
+            answers: null,
+            version: 0,
+            question_revision: currentCycle.question_revision || 0,
+            archived: false
+          });
+        }
+      });
+      (currentCycle.tasks || []).forEach(function (t) {
+        var key = (t.evaluator_id || t.evaluator_name) + '|' + t.target + '|' + t.role;
+        if (!activeTaskKeys[key] && t.submitted_at) {
+          nextTasks.push(Object.assign({}, t, { archived: true }));
+        }
+      });
+      currentCycle.tasks = nextTasks;
+      store.rawQuestions = rebuildRawQuestions(currentCycle, store.rawQuestions);
+      currentCycle.audit = currentCycle.audit || [];
+      currentCycle.audit.unshift({
+        id: 'audit-' + Date.now(),
+        at: new Date().toISOString(),
+        actor: currentMember.name,
+        action: 'configuration_update',
+        detail: JSON.stringify({ mode: payload.mode || 'merge' })
+      });
+      await persistCloudCycles(store);
       return { ok: true };
     }
     if (pathOnly === 'admin/manual-score' && payload) {
@@ -1009,49 +1195,137 @@
         }
         return t;
       });
-      saveLocalStore();
+      currentCycle.audit = currentCycle.audit || [];
+      currentCycle.audit.unshift({
+        id: 'audit-' + Date.now(),
+        at: nowManual,
+        actor: currentMember.name,
+        action: 'manual_score',
+        detail: JSON.stringify({ id: payload.id, score: payload.score, note: payload.note })
+      });
       if (manualTaskHit && window.HaersCloudDB && window.HaersCloudDB.isConfigured()) {
-        window.HaersCloudDB.upsertSubmission({
-          cycle_id: currentCycle.id,
-          task_id: manualTaskHit.id,
-          evaluator_id: manualTaskHit.employee_id || manualTaskHit.evaluator_id || '',
-          evaluator_name: manualTaskHit.evaluator_name || '',
-          target_id: manualTaskHit.target,
-          role: manualTaskHit.role,
-          submitted_at: nowManual,
-          score: Number(payload.score),
-          source: 'hr_manual',
-          recorded_by: currentMember.name,
-          manual_note: String(payload.note || '')
-        }).catch(function () {});
+        try {
+          await window.HaersCloudDB.upsertSubmission({
+            cycle_id: currentCycle.id,
+            task_id: manualTaskHit.id,
+            evaluator_id: manualTaskHit.employee_id || manualTaskHit.evaluator_id || '',
+            evaluator_name: manualTaskHit.evaluator_name || '',
+            target_id: manualTaskHit.target,
+            role: manualTaskHit.role,
+            submitted_at: nowManual,
+            score: Number(payload.score),
+            source: 'hr_manual',
+            recorded_by: currentMember.name,
+            manual_note: String(payload.note || '')
+          });
+        } catch (e) {}
       }
+      await persistCloudCycles(store);
       return { ok: true };
     }
     if (pathOnly === 'admin/penalty' && payload) {
       var penNow = new Date().toISOString();
+      currentCycle.penalties = currentCycle.penalties || {};
       currentCycle.penalties[payload.target] = { warnings: Number(payload.warnings), note: String(payload.note || ''), updated_at: penNow };
-      saveLocalStore();
+      currentCycle.audit = currentCycle.audit || [];
+      currentCycle.audit.unshift({
+        id: 'audit-' + Date.now(),
+        at: penNow,
+        actor: currentMember.name,
+        action: 'penalty_update',
+        detail: JSON.stringify({ target: payload.target, warnings: payload.warnings, note: payload.note })
+      });
       if (window.HaersCloudDB && window.HaersCloudDB.isConfigured()) {
-        window.HaersCloudDB.upsertPenalty({
-          cycle_id: currentCycle.id,
-          target_id: payload.target,
-          warnings: Number(payload.warnings),
-          note: String(payload.note || ''),
-          updated_at: penNow
-        }).catch(function () {});
+        try {
+          await window.HaersCloudDB.upsertPenalty({
+            cycle_id: currentCycle.id,
+            target_id: payload.target,
+            warnings: Number(payload.warnings),
+            note: String(payload.note || ''),
+            updated_at: penNow
+          });
+        } catch (e) {}
       }
+      await persistCloudCycles(store);
       return { ok: true };
+    }
+    if (pathOnly === 'admin/penalty/preview' && payload) {
+      var records = [];
+      var skipped = [];
+      var targetById = {};
+      (currentCycle.targets || []).forEach(function (t) { targetById[t.id] = t; });
+      (payload.rows || []).forEach(function (r) {
+        var wNum = (r.warnings === '' || r.warnings == null) ? '' : Number(r.warnings);
+        if (wNum === '' || !Number.isFinite(wNum)) {
+          skipped.push(r);
+        } else {
+          var tg = targetById[r.id];
+          records.push({
+            id: r.id,
+            name: r.name || (tg ? tg.name : ''),
+            warnings: wNum,
+            note: String(r.note || ''),
+            before: (currentCycle.penalties && currentCycle.penalties[r.id]) || null
+          });
+        }
+      });
+      return { records: records, skipped: skipped, stamp: String(Date.now()) };
+    }
+    if (pathOnly === 'admin/penalty/import' && payload) {
+      var impNow = new Date().toISOString();
+      var impCount = 0;
+      var cloudPenRows = [];
+      currentCycle.penalties = currentCycle.penalties || {};
+      (payload.rows || []).forEach(function (r) {
+        if (r.warnings !== '' && r.warnings != null) {
+          var wNum = Number(r.warnings);
+          if (!Number.isFinite(wNum)) return;
+          var noteStr = String(r.note || '');
+          currentCycle.penalties[r.id] = { warnings: wNum, note: noteStr, updated_at: impNow };
+          cloudPenRows.push({
+            cycle_id: currentCycle.id,
+            target_id: r.id,
+            warnings: wNum,
+            note: noteStr,
+            updated_at: impNow
+          });
+          impCount++;
+        }
+      });
+      currentCycle.audit = currentCycle.audit || [];
+      currentCycle.audit.unshift({
+        id: 'audit-' + Date.now(),
+        at: impNow,
+        actor: currentMember.name,
+        action: 'penalty_import',
+        detail: JSON.stringify({ count: impCount })
+      });
+      if (cloudPenRows.length && window.HaersCloudDB && window.HaersCloudDB.isConfigured()) {
+        try {
+          await window.HaersCloudDB.upsertPenalty(cloudPenRows);
+        } catch (e) {}
+      }
+      await persistCloudCycles(store);
+      return { ok: true, count: impCount };
     }
     if (pathOnly === 'admin/settings' && payload) {
       currentCycle.label = String(payload.label || currentCycle.label);
       currentCycle.status = String(payload.status || currentCycle.status);
       currentCycle.deadline = payload.deadline || null;
-      saveLocalStore();
+      currentCycle.audit = currentCycle.audit || [];
+      currentCycle.audit.unshift({
+        id: 'audit-' + Date.now(),
+        at: new Date().toISOString(),
+        actor: currentMember.name,
+        action: 'cycle_settings',
+        detail: JSON.stringify({ label: currentCycle.label, status: currentCycle.status, deadline: currentCycle.deadline })
+      });
+      await persistCloudCycles(store);
       return { ok: true };
     }
     if (pathOnly === 'admin/rotate' && payload) {
       currentCycle.evaluators = currentCycle.evaluators.map(function (ev) { return ev.id === payload.id ? Object.assign({}, ev, { token: ev.token.split('.')[0] + '.' + Math.random().toString(16).slice(2) }) : ev; });
-      saveLocalStore();
+      await persistCloudCycles(store);
       return { ok: true };
     }
     if (pathOnly === 'admin/cycles/create' && payload) {
@@ -1065,7 +1339,7 @@
         tasks: payload.copyFrom ? currentCycle.tasks.map(function (t) { return Object.assign({}, t, { submitted_at: null, score: null, answers: null }); }) : [],
         penalties: {}, audit: []
       };
-      saveLocalStore();
+      await persistCloudCycles(store);
       return { cycle: newId };
     }
     return { ok: true };
@@ -1538,6 +1812,29 @@
     }
   }
 
+  function pickFirstField(row, keys) {
+    for (var i = 0; i < keys.length; i++) {
+      if (row[keys[i]] !== undefined && row[keys[i]] !== '') return row[keys[i]];
+    }
+    return '';
+  }
+
+  function findPenaltyWorksheet(wb) {
+    var byName = wb.getWorksheet('纪律记录');
+    if (byName) return byName;
+    var headerTokens = ['被评估人工号', '工号', 'id', 'ID', 'รหัสพนักงาน', 'รหัสผู้ถูกประเมิน', '书面警告次数', '警告次数', 'warnings', 'จำนวนใบเตือน'];
+    for (var i = 0; i < wb.worksheets.length; i++) {
+      var candidate = wb.worksheets[i];
+      var headerRow = candidate.getRow(1);
+      var matched = false;
+      headerRow.eachCell({ includeEmpty: false }, function (cell) {
+        if (headerTokens.indexOf(cellStr(cell.value)) !== -1) matched = true;
+      });
+      if (matched) return candidate;
+    }
+    return wb.worksheets[1] || wb.worksheets[0];
+  }
+
   async function importPenaltyExcel(file) {
     if (!window.ExcelJS) throw new Error('ExcelJS 未加载，无法解析 .xlsx 文件');
     state.penaltyBusy = true;
@@ -1548,16 +1845,36 @@
       var buf = await file.arrayBuffer();
       var wb = new window.ExcelJS.Workbook();
       await wb.xlsx.load(buf);
-      var ws = wb.getWorksheet('纪律记录') || wb.worksheets[1] || wb.worksheets[0];
+      var ws = findPenaltyWorksheet(wb);
+      var resultsList = (state.data && state.data.results) || [];
       var parsedRows = sheetToObjects(ws).map(function (r) {
-        var wRaw = r['书面警告次数'] != null ? r['书面警告次数'] : r['warnings'];
+        var idVal = pickFirstField(r, ['被评估人工号', '工号', 'id', 'ID', 'รหัสผู้ถูกประเมิน', 'รหัสพนักงาน']);
+        var nameVal = pickFirstField(r, ['姓名', '中文姓名', 'name', 'ชื่อ']);
+        if (!idVal && nameVal) {
+          var nameLower = nameVal.trim().toLowerCase();
+          var nameHits = resultsList.filter(function (x) { return String(x.name || '').trim().toLowerCase() === nameLower; });
+          if (nameHits.length === 1) idVal = nameHits[0].id;
+        }
+        var wRaw = pickFirstField(r, ['书面警告次数', '警告次数', 'warnings', 'จำนวนใบเตือน', 'จำนวนครั้ง']);
+        var warningsVal = '';
+        if (wRaw !== '' && wRaw != null) {
+          var wNum = Number(wRaw);
+          if (!Number.isFinite(wNum) || wNum < 0 || wNum > 100 || !Number.isInteger(wNum)) {
+            throw new Error('警告次数必须为 0 至 100 的整数：' + (idVal || nameVal || '?') + ' (' + wRaw + ')');
+          }
+          warningsVal = wNum;
+        }
         return {
-          id: r['被评估人工号'] || r['工号'] || r['id'] || '',
-          name: r['姓名'] || r['name'] || '',
-          warnings: wRaw === '' || wRaw == null ? '' : Number(wRaw),
-          note: r['记录依据'] || r['note'] || ''
+          id: idVal,
+          name: nameVal,
+          warnings: warningsVal,
+          note: pickFirstField(r, ['记录依据', '备注', 'note', 'หมายเหตุ/หลักฐาน', 'หมายเหตุ'])
         };
       }).filter(function (r) { return r.id; });
+
+      if (!parsedRows.length) {
+        throw new Error('未在 Excel 中读取到有效的纪律记录数据，请检查工作表与表头（需包含工号与书面警告次数）');
+      }
 
       var res = await api('penalty/preview', { cycle: state.cycleId, rows: parsedRows });
       state.penaltyPreview = {
@@ -2755,7 +3072,7 @@
     }
 
     var refreshBtn = document.getElementById('refresh-btn');
-    if (refreshBtn) refreshBtn.addEventListener('click', function () { loadDashboard(); });
+    if (refreshBtn) refreshBtn.addEventListener('click', function () { staticSeedPromise = null; loadDashboard(); });
     var closeNotice = document.getElementById('close-notice-btn');
     if (closeNotice) closeNotice.addEventListener('click', function () { state.notice = ''; render(); });
 

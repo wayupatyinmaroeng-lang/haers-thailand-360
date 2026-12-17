@@ -87,17 +87,21 @@
 
   var isStaticHost = window.location.protocol === 'file:' || /\.github\.io$/i.test(window.location.hostname || '');
 
-  function decodeTokenEvaluatorId(tok) {
+  function decodeTokenPayload(tok) {
     try {
       var part = String(tok || '').split('.')[0];
-      if (!part) return '';
+      if (!part) return null;
       var b64 = part.replace(/-/g, '+').replace(/_/g, '/');
       while (b64.length % 4) b64 += '=';
-      var parsed = JSON.parse(decodeURIComponent(escape(atob(b64))));
-      return parsed && parsed.e ? String(parsed.e) : '';
+      return JSON.parse(decodeURIComponent(escape(atob(b64))));
     } catch (e) {
-      return '';
+      return null;
     }
+  }
+
+  function decodeTokenEvaluatorId(tok) {
+    var parsed = decodeTokenPayload(tok);
+    return parsed && parsed.e ? String(parsed.e) : '';
   }
 
   function simpleTaskHash(str) {
@@ -134,44 +138,143 @@
     return { score: Number(avg.toFixed(4)), answers: itemScores };
   }
 
+  function buildQuestionsByRole(cycle, fallbackQuestions) {
+    var qs = cycle && Array.isArray(cycle.questions) ? cycle.questions : [];
+    if (!qs.length) return fallbackQuestions;
+    var out = { leader: [], subordinate: [], peer: [], hrbp: [] };
+    qs.slice().sort(function (a, b) {
+      return Number(a.number || 0) - Number(b.number || 0);
+    }).forEach(function (q) {
+      if (!q || !q.role) return;
+      if (!out[q.role]) out[q.role] = [];
+      out[q.role].push({
+        code: q.code || '',
+        dimension: q.dimension,
+        zh: q.zh || '',
+        th: q.th || '',
+        options: q.options
+      });
+    });
+    return out;
+  }
+
+  async function loadLiveCycleStore() {
+    var localSaved = null;
+    try {
+      localSaved = JSON.parse(localStorage.getItem('haers_enterprise_store_v2') || 'null');
+    } catch (e) {}
+    var cloudSaved = null;
+    if (window.HaersCloudDB && window.HaersCloudDB.isConfigured()) {
+      try {
+        cloudSaved = await window.HaersCloudDB.loadAppState('cycles_v1');
+      } catch (e) {}
+    }
+    var chosen = null;
+    if (cloudSaved && cloudSaved.cycles && (!localSaved || !localSaved.cloudUpdatedAt || (cloudSaved.updatedAt && cloudSaved.updatedAt >= localSaved.cloudUpdatedAt))) {
+      chosen = cloudSaved;
+    } else if (localSaved && localSaved.cycles) {
+      chosen = localSaved;
+    } else if (cloudSaved && cloudSaved.cycles) {
+      chosen = cloudSaved;
+    }
+    return chosen;
+  }
+
+  function pickCycleFromStore(storeObj, preferredCycleId) {
+    if (!storeObj || !storeObj.cycles) return null;
+    if (preferredCycleId && preferredCycleId !== 'seed' && storeObj.cycles[preferredCycleId]) {
+      return storeObj.cycles[preferredCycleId];
+    }
+    var all = Object.keys(storeObj.cycles).map(function (k) { return storeObj.cycles[k]; });
+    return all.find(function (c) { return c.status === 'open'; }) || all[0] || null;
+  }
+
   async function loadStaticTasks(tok) {
     var base = cloneData(window.__HAERS_TASKS_DATA__);
-    var evId = decodeTokenEvaluatorId(tok);
-    var seed = null;
-    try {
-      var sr = await fetch('./data/seed-360.json', { cache: 'no-store' });
-      if (sr.ok) seed = await sr.json();
-    } catch (e) {}
+    var tokPayload = decodeTokenPayload(tok);
+    var evId = tokPayload && tokPayload.e ? String(tokPayload.e) : '';
+    var tokCycleId = tokPayload && tokPayload.c ? String(tokPayload.c) : '';
 
     var dataOut = null;
-    if (seed && evId) {
-      var evPair = (seed.evaluators || []).find(function (p) { return String(p[0]) === evId; });
-      if (evPair) {
-        var tgMap = {};
-        (seed.targets || []).forEach(function (t) { tgMap[t[0]] = t; });
-        var evTasks = (seed.assignments || []).filter(function (a) { return String(a[0]) === evId; }).map(function (a) {
-          var tg = tgMap[a[1]] || [a[1], a[1], '', '', '', '', ''];
+    var liveStore = await loadLiveCycleStore();
+    var liveCycle = pickCycleFromStore(liveStore, tokCycleId);
+    if (liveCycle && evId && Array.isArray(liveCycle.evaluators)) {
+      var liveEv = liveCycle.evaluators.find(function (e) {
+        return String(e.id) === evId || String(e.employee_id || '') === evId;
+      });
+      if (liveEv) {
+        var liveTgMap = {};
+        (liveCycle.targets || []).forEach(function (t) { liveTgMap[t.id] = t; });
+        var liveTasks = (liveCycle.assignments || []).filter(function (a) {
+          return String(a.evaluator) === String(liveEv.id);
+        }).map(function (a) {
+          var tg = liveTgMap[a.target] || { id: a.target, name: a.target, name_en: '', dept: '', dept_th: '', job: '', job_en: '' };
           return {
-            id: simpleTaskHash(base.cycle.id + '|' + a[0] + '|' + a[1] + '|' + a[2]),
-            role: a[2],
-            target: a[1],
-            name: tg[1],
-            name_en: tg[2] || '',
-            dept: tg[3] || '',
-            dept_th: tg[4] || '',
-            job: tg[5] || '',
-            job_en: tg[6] || '',
+            id: simpleTaskHash(liveCycle.id + '|' + a.evaluator + '|' + a.target + '|' + a.role),
+            role: a.role,
+            target: a.target,
+            name: tg.name,
+            name_en: tg.name_en || '',
+            dept: tg.dept || '',
+            dept_th: tg.dept_th || '',
+            job: tg.job || '',
+            job_en: tg.job_en || '',
             submitted_at: null,
             assignment_revision: 0
           };
         });
         dataOut = {
-          name: evPair[1],
-          employee_id: evPair[0],
-          cycle: Object.assign({}, base.cycle),
-          tasks: evTasks,
-          questions: base.questions
+          name: liveEv.name,
+          employee_id: liveEv.employee_id || liveEv.id,
+          cycle: {
+            id: liveCycle.id,
+            label: liveCycle.label,
+            status: liveCycle.status,
+            deadline: liveCycle.deadline || null,
+            question_revision: liveCycle.question_revision || 0
+          },
+          tasks: liveTasks,
+          questions: buildQuestionsByRole(liveCycle, (liveStore && liveStore.rawQuestions) || base.questions)
         };
+      }
+    }
+
+    if (!dataOut) {
+      var seed = null;
+      try {
+        var sr = await fetch('./data/seed-360.json', { cache: 'no-store' });
+        if (sr.ok) seed = await sr.json();
+      } catch (e) {}
+
+      if (seed && evId) {
+        var evPair = (seed.evaluators || []).find(function (p) { return String(p[0]) === evId; });
+        if (evPair) {
+          var tgMap = {};
+          (seed.targets || []).forEach(function (t) { tgMap[t[0]] = t; });
+          var evTasks = (seed.assignments || []).filter(function (a) { return String(a[0]) === evId; }).map(function (a) {
+            var tg = tgMap[a[1]] || [a[1], a[1], '', '', '', '', ''];
+            return {
+              id: simpleTaskHash(base.cycle.id + '|' + a[0] + '|' + a[1] + '|' + a[2]),
+              role: a[2],
+              target: a[1],
+              name: tg[1],
+              name_en: tg[2] || '',
+              dept: tg[3] || '',
+              dept_th: tg[4] || '',
+              job: tg[5] || '',
+              job_en: tg[6] || '',
+              submitted_at: null,
+              assignment_revision: 0
+            };
+          });
+          dataOut = {
+            name: evPair[1],
+            employee_id: evPair[0],
+            cycle: Object.assign({}, base.cycle),
+            tasks: evTasks,
+            questions: base.questions
+          };
+        }
       }
     }
     if (!dataOut) {
@@ -576,6 +679,21 @@
             } catch (apiErr) {
               if (!isStaticHost && apiErr && apiErr.name !== 'TypeError') throw apiErr;
               isStaticHost = true;
+            }
+          }
+
+          if (!tok) {
+            var liveStoreLogin = await loadLiveCycleStore();
+            var liveCycleLogin = pickCycleFromStore(liveStoreLogin, '');
+            if (liveCycleLogin && Array.isArray(liveCycleLogin.evaluators) && liveCycleLogin.evaluators.length) {
+              var liveMatch = liveCycleLogin.evaluators.find(function (ev) {
+                return String(ev.id || '').toLowerCase() === empId.toLowerCase() || String(ev.employee_id || '').toLowerCase() === empId.toLowerCase();
+              });
+              if (liveMatch) {
+                var livePayloadJson = JSON.stringify({ e: liveMatch.id, c: liveCycleLogin.id, v: 2 });
+                var liveB64 = btoa(unescape(encodeURIComponent(livePayloadJson))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+                tok = liveB64 + '.static';
+              }
             }
           }
 
